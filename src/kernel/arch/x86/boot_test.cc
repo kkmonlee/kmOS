@@ -15,6 +15,7 @@ bool verify_storage_removal();
 bool verify_storage_recovery(const char *arguments);
 bool verify_storage_directories();
 bool verify_disk();
+bool verify_disk_recovery();
 bool verify_swap();
 
 static void finish(bool passed) {
@@ -35,6 +36,7 @@ void run_filesystem_test(const multiboot_info *boot) {
         finish(verify_storage_recovery((const char *)boot->cmdline));
     if (boot_has_argument((const char *)boot->cmdline, "test=storage-directories")) finish(verify_storage_directories());
     if (boot_has_argument((const char *)boot->cmdline, "test=ata")) finish(verify_disk());
+    if (boot_has_argument((const char *)boot->cmdline, "test=ata-recovery")) finish(verify_disk_recovery());
     if (boot_has_argument((const char *)boot->cmdline, "test=swap")) finish(verify_swap());
 }
 

@@ -156,16 +156,45 @@ public:
     }
 
 private:
-    bool stop() {
+    bool stop_commands() {
         port_.command = port_.command & ~command_start;
-        if (!wait_clear(port_.command, command_running)) return false;
+        return wait_clear(port_.command, command_running);
+    }
+
+    bool stop() {
+        if (!stop_commands()) return false;
         port_.command = port_.command & ~fis_enable;
         return wait_clear(port_.command, fis_running);
     }
 
+    bool restart_after_error() {
+        if (!stop_commands()) return false;
+        port_.sata_error = ~0U;
+        port_.interrupt_status = ~0U;
+        if (!wait_clear(port_.task_file, task_busy) || port_.issue || port_.active ||
+            (port_.sata_status & 0x0f) != 3) return false;
+        port_.command = port_.command | command_start;
+        return true;
+    }
+
+    bool wait_for_completion() {
+        if (!(port_.issue & 1)) return true;
+        StorageTimeout timeout;
+        do {
+            if (!(port_.issue & 1) || (port_.interrupt_status & interrupt_errors)) return true;
+        } while (!timeout.expired());
+        return false;
+    }
+
+    bool stop_after_timeout() {
+        failed_ = true;
+        stop_commands();
+        return false;
+    }
+
     bool issue(u8 opcode, u32 lba, u16 sectors, u32 bytes, bool write) {
-        if (failed_ || port_.issue || port_.active || !wait_clear(port_.task_file, task_busy))
-            return false;
+        if (failed_ || port_.issue || port_.active) return false;
+        if (!wait_clear(port_.task_file, task_busy)) return stop_after_timeout();
         CommandHeader &header = dma_->commands[0];
         CommandTable &table = dma_->table;
         header = {};
@@ -188,18 +217,13 @@ private:
         port_.interrupt_status = ~0U;
         asm volatile("" ::: "memory");
         port_.issue = 1;
-        if (port_.issue & 1) {
-            StorageTimeout timeout;
-            while (port_.issue & 1) {
-                if ((port_.interrupt_status & interrupt_errors) || timeout.expired()) {
-                    failed_ = true;
-                    return false;
-                }
-            }
-        }
+        if (!wait_for_completion()) return stop_after_timeout();
         asm volatile("" ::: "memory");
-        return !(port_.interrupt_status & interrupt_errors) && !(port_.task_file & task_error) &&
-            header.transferred == bytes;
+        if ((port_.interrupt_status & interrupt_errors) || (port_.task_file & task_error)) {
+            failed_ = !restart_after_error();
+            return false;
+        }
+        return header.transferred == bytes;
     }
 
     u32 transfer(u32 lba, u32 count, const u8 *source, u8 *destination) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ LINK_WARNINGS = ["--fatal-warnings"] if STRICT_WARNINGS else []
 
 class VM:
     def __init__(self, args, name, ram=64, machine="pc", append="", module=None, disk=None, cpu=None,
-                 swap_disk=None, disk_write_bps=None):
+                 swap_disk=None, disk_write_bps=None, disk_faults=None):
         self.temp = tempfile.TemporaryDirectory(prefix="kmos-", dir="/tmp")
         if args.iso:
             name = "iso-" + name
@@ -33,9 +34,13 @@ class VM:
                    "-qmp", f"unix:{qmp_path},server=on,wait=off", "-no-reboot",
                    "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]
         if disk:
+            if disk_faults:
+                disk = f"blkdebug:{disk_faults}:{disk}"
             drive = f"file={disk},format=raw,if=ide,index=0"
             if disk_write_bps:
                 drive += f",bps_wr={disk_write_bps}"
+            if disk_faults:
+                drive += ",cache=writeback,rerror=report,werror=report"
             command += ["-drive", drive]
         if swap_disk:
             command += ["-drive", f"file={swap_disk},format=raw,if=ide,index=1"]
@@ -1130,6 +1135,24 @@ def storage_and_user_regressions(args, temp):
         contents[512:3584] = bytes((i * 17 + 3) & 255 for i in range(3072))
         assert disk.read_bytes() == contents, "disk wrote outside the requested sectors"
         print(f"PASS raw disk bounds, slow writes and persisted contents: {machine}", flush=True)
+
+    disk = temp / "ahci-recovery.img"
+    contents = b"".join(bytes([sector]) * 512 for sector in range(16))
+    disk.write_bytes(contents)
+    faults = temp / "ahci-faults.conf"
+    faults.write_text(f'[inject-error]\nevent = "read_aio"\nsector = "7"\nerrno = "{errno.EIO}"\nonce = "on"\n'
+                      f'[inject-error]\nevent = "write_aio"\nsector = "10"\nerrno = "{errno.EIO}"\nonce = "on"\n'
+                      '[set-state]\nevent = "write_aio"\nstate = "1"\nnew_state = "2"\n'
+                      f'[inject-error]\nevent = "flush_to_disk"\niotype = "flush"\nstate = "2"\n'
+                      f'errno = "{errno.EIO}"\nonce = "on"\n')
+    with VM(args, "ahci-errors", machine="q35", append="test=ata-recovery",
+            disk=disk, disk_faults=faults) as vm:
+        text = vm.wait(lambda text: "[TEST] passed" in text or "[TEST] failed" in text, timeout=20)
+        assert vm.process.wait(timeout=2) == 33, text
+        assert "[AHCI] hda detected" in text, text
+        assert "[STORAGE] Disk recovered after read, write and flush errors" in text, text
+    assert disk.read_bytes() == contents[:10 * 512] + b"\x63" * 1024 + contents[12 * 512:]
+    print("PASS AHCI recovery after reported read, write and flush errors", flush=True)
 
     read_program = build_user_test(args, temp, "read_test.c", "read-test")
     fpu_program = build_user_test(args, temp, "fpu_test.c", "init")

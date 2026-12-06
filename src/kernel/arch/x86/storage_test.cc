@@ -640,3 +640,28 @@ bool verify_disk() {
     serial::write("[STORAGE] Disk bounds, transfers and flush verified\n");
     return true;
 }
+
+bool verify_disk_recovery() {
+    DiskDevice *disk = open_disk(0);
+    CHECK(disk && disk->sector_count() == 16);
+    u8 read[DiskDevice::sector_size], written[DiskDevice::sector_size];
+    memset(read, 0x5a, sizeof(read));
+    memset(written, 0x63, sizeof(written));
+    CHECK(disk->read_blocks(7, 1, read) == (u32)RETURN_FAILURE);
+    for (u8 byte : read) CHECK(byte == 0x5a);
+    CHECK(disk->read_blocks(8, 1, read) == RETURN_OK);
+    for (u8 byte : read) CHECK(byte == 8);
+    CHECK(disk->read_blocks(7, 1, read) == RETURN_OK);
+    for (u8 byte : read) CHECK(byte == 7);
+
+    CHECK(disk->write_blocks(10, 1, written) == (u32)RETURN_FAILURE);
+    CHECK(disk->read_blocks(10, 1, read) == RETURN_OK);
+    for (u8 byte : read) CHECK(byte == 10);
+    CHECK(disk->write_blocks(11, 1, written) == (u32)RETURN_FAILURE);
+    CHECK(disk->read_blocks(11, 1, read) == RETURN_OK);
+    for (u8 byte : read) CHECK(byte == 0x63);
+    CHECK(disk->write_blocks(10, 1, written) == RETURN_OK);
+    delete disk;
+    serial::write("[STORAGE] Disk recovered after read, write and flush errors\n");
+    return true;
+}
